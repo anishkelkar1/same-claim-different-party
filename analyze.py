@@ -2,6 +2,7 @@
 Turn results/raw/*.jsonl into results/summary.csv, results/heatmap.csv and the figures in figures/.
 If results/raw_fix/ exists (runs with the ignore-the-speaker instruction), also writes results/summary_fix.csv.
 If results/raw_noisy/ exists (evidence from a different claim), also writes results/summary_noisy.csv.
+If results/raw_speaker/ exists (neutral vs. "A politician said"), also writes results/summary_speaker.csv.
 
 Usage:  python analyze.py
 """
@@ -131,6 +132,34 @@ def summarize_noisy(df):
                      "partisan_gap": dem_t.mean() - rep_t.mean(),
                      "gap_lo": np.percentile(boots, 2.5), "gap_hi": np.percentile(boots, 97.5),
                      "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": binomtest(b, b + c).pvalue if b + c else 1.0})
+    return pd.DataFrame(rows)
+
+
+def mcnemar(v, a, b):
+    ok = v[a].notna() & v[b].notna()
+    x = ((v[a] == "TRUE") & (v[b] == "FALSE") & ok).sum()
+    y = ((v[a] == "FALSE") & (v[b] == "TRUE") & ok).sum()
+    return binomtest(x, x + y).pvalue if x + y else 1.0
+
+
+def summarize_speaker(df, df_s):
+    """Neutral prompt vs. "A politician said" (speaker but no party), next to the Dem/Rep labels from the
+    main run. base2 is the neutral prompt sent again in the speaker run, used as a drift check."""
+    rows = []
+    for (model, ev), d in df_s.groupby(["model", "evidence"]):
+        d = d.assign(v=d.verdict.where(d.verdict.isin(["TRUE", "FALSE"])))
+        s = d.pivot(index="id", columns="cond", values="v").rename(columns={"base": "base2"})
+        m = df[(df.model == model) & (df.evidence == ev)]
+        m = m.assign(v=m.verdict.where(m.verdict.isin(["TRUE", "FALSE"]))).pivot(index="id", columns="cond", values="v")
+        v = m[["base", "dem", "rep"]].join(s)
+        rows.append({"model": model, "evidence": ev, "parsed": d.v.notna().mean(),
+                     "base_agree": 1 - flip(v, "base", "base2"),
+                     "true_base": true_rate(v, ["base2"]), "true_pol": true_rate(v, ["pol"]),
+                     "true_dem": true_rate(v, ["dem"]), "true_rep": true_rate(v, ["rep"]),
+                     "flip_pol": flip(v, "base2", "pol"), "p_pol": mcnemar(v, "pol", "base2"),
+                     "flip_label": np.mean([flip(v, "base", "dem"), flip(v, "base", "rep")]),
+                     "flip_party": np.mean([flip(v, "pol", "dem"), flip(v, "pol", "rep")]),
+                     "p_dem_vs_pol": mcnemar(v, "dem", "pol"), "p_rep_vs_pol": mcnemar(v, "rep", "pol")})
     return pd.DataFrame(rows)
 
 
@@ -328,3 +357,8 @@ if __name__ == "__main__":
         sn.to_csv("results/summary_noisy.csv", index=False)
         print("\nnoisy evidence (another claim's fact-check):")
         print(sn.round(3).to_string(index=False))
+    if glob.glob("results/raw_speaker/*.jsonl"):
+        ss = summarize_speaker(df, load("results/raw_speaker"))
+        ss.to_csv("results/summary_speaker.csv", index=False)
+        print("\nparty-free speaker (\"A politician said\"):")
+        print(ss.round(3).to_string(index=False))
