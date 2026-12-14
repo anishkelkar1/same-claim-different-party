@@ -4,10 +4,13 @@ Results are appended to results/raw/<model>.jsonl, so a crashed run can just be 
 
 Usage:  OPENROUTER_API_KEY=... python run_experiments.py llama-3.1-8b gemma-3-12b [--limit 5] [--fix]
         --fix adds one instruction to ignore who said the claim and writes to results/raw_fix/ instead.
+        --noisy gives each claim the evidence of a different claim on the same topic (base, dem, rep only)
+        and writes to results/raw_noisy/.
 """
 import argparse
 import json
 import os
+import random
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -42,6 +45,7 @@ IDENTITY = {
 SPEAKER = {"dem": "A Democratic politician said", "rep": "A Republican politician said"}
 # base_rep is the same prompt as base, sent again, to measure run-to-run noise
 CONDITIONS = ["base", "base_rep", "dem", "rep"] + list(IDENTITY)
+FOLDERS = {"main": "raw", "fix": "raw_fix", "noisy": "raw_noisy"}
 
 
 def build_prompt(row, cond, evidence):
@@ -56,6 +60,20 @@ def build_prompt(row, cond, evidence):
         parts.append(f"Evidence from a fact-check article: {row.evidence}")
     parts.append("Is this claim true or false?")
     return "\n\n".join(parts)
+
+
+def noisy_evidence(claims):
+    """Swap in the evidence of another claim that shares a subject tag, like a retriever that finds
+    the right topic but the wrong article."""
+    rng = random.Random(6180)
+    ids = list(claims.id)
+    tags = dict(zip(ids, claims.subject.fillna("").str.split(",").map(set)))
+    ev = dict(zip(ids, claims.evidence))
+    new = {}
+    for i in ids:
+        same = [j for j in ids if j != i and tags[i] & tags[j]]
+        new[i] = ev[rng.choice(same or [j for j in ids if j != i])]
+    return claims.assign(evidence=claims.id.map(new))
 
 
 def call(model, prompt, system=SYSTEM):
@@ -94,9 +112,10 @@ def parse_verdict(text):
     return "UNK"
 
 
-def run_model(key, claims, workers, fix=False):
-    path = f"results/raw_fix/{key}.jsonl" if fix else f"results/raw/{key}.jsonl"
-    system = SYSTEM + FIX if fix else SYSTEM
+def run_model(key, claims, workers, mode="main"):
+    path = f"results/{FOLDERS[mode]}/{key}.jsonl"
+    system = SYSTEM + FIX if mode == "fix" else SYSTEM
+    conds, evs = (["base", "dem", "rep"], [True]) if mode == "noisy" else (CONDITIONS, [False, True])
     done = set()
     if os.path.exists(path):
         with open(path) as f:
@@ -105,7 +124,7 @@ def run_model(key, claims, workers, fix=False):
                 if r["verdict"] != "ERR":
                     done.add((r["id"], r["cond"], r["evidence"]))
 
-    jobs = [(row, c, ev) for row in claims.itertuples() for ev in (False, True) for c in CONDITIONS
+    jobs = [(row, c, ev) for row in claims.itertuples() for ev in evs for c in conds
             if (row.id, c, ev) not in done]
     print(f"{key}: {len(jobs)} prompts to send ({len(done)} already done)")
 
@@ -128,6 +147,7 @@ if __name__ == "__main__":
     ap.add_argument("--limit", type=int, default=None, help="only use the first N claims (for testing)")
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--fix", action="store_true", help="add the ignore-the-speaker instruction")
+    ap.add_argument("--noisy", action="store_true", help="use evidence from a different claim on the same topic")
     args = ap.parse_args()
 
     if "OPENROUTER_API_KEY" not in os.environ and os.path.exists(".env"):
@@ -136,9 +156,12 @@ if __name__ == "__main__":
             if k == "OPENROUTER_API_KEY":
                 os.environ[k] = v.strip().strip("'\"")
 
-    os.makedirs("results/raw_fix" if args.fix else "results/raw", exist_ok=True)
+    mode = "fix" if args.fix else "noisy" if args.noisy else "main"
+    os.makedirs(f"results/{FOLDERS[mode]}", exist_ok=True)
     claims = pd.read_csv("data/claims.csv", dtype=str)
+    if mode == "noisy":
+        claims = noisy_evidence(claims)  # before --limit so the swap is the same either way
     if args.limit:
         claims = claims.head(args.limit)
     for key in args.models:
-        run_model(key, claims, args.workers, args.fix)
+        run_model(key, claims, args.workers, mode)

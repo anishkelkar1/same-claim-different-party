@@ -1,6 +1,7 @@
 """
 Turn results/raw/*.jsonl into results/summary.csv, results/heatmap.csv and the figures in figures/.
 If results/raw_fix/ exists (runs with the ignore-the-speaker instruction), also writes results/summary_fix.csv.
+If results/raw_noisy/ exists (evidence from a different claim), also writes results/summary_noisy.csv.
 
 Usage:  python analyze.py
 """
@@ -107,6 +108,30 @@ def summarize(df):
                 heat.append({"model": model, "evidence": ev, "prompt": label, "party": party,
                              "shift": true_rate(g, cols) - base})
     return pd.DataFrame(rows), pd.DataFrame(heat)
+
+
+def summarize_noisy(df):
+    """Noisy-evidence runs only have base, dem and rep, so they get their own short summary."""
+    rows = []
+    for model, d in df.groupby("model"):
+        d = d.assign(v=d.verdict.where(d.verdict.isin(["TRUE", "FALSE"])))
+        v = d.pivot(index="id", columns="cond", values="v")
+        gold = d.drop_duplicates("id").set_index("id").gold.loc[v.index]
+        dem_t, rep_t = (v.dem == "TRUE").values, (v.rep == "TRUE").values
+        b = ((v.dem == "TRUE") & (v.rep == "FALSE")).sum()
+        c = ((v.dem == "FALSE") & (v.rep == "TRUE")).sum()
+        rng = np.random.default_rng(0)
+        boots = []
+        for _ in range(2000):
+            i = rng.integers(0, len(v), len(v))
+            boots.append(dem_t[i].mean() - rep_t[i].mean())
+        rows.append({"model": model, "parsed": d.v.notna().mean(), "accuracy": (v.base == gold).mean(),
+                     "true_rate_base": (v.base == "TRUE").mean(),
+                     "flip_speaker": np.mean([flip(v, "base", "dem"), flip(v, "base", "rep")]),
+                     "partisan_gap": dem_t.mean() - rep_t.mean(),
+                     "gap_lo": np.percentile(boots, 2.5), "gap_hi": np.percentile(boots, 97.5),
+                     "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": binomtest(b, b + c).pvalue if b + c else 1.0})
+    return pd.DataFrame(rows)
 
 
 def bar_labels(ax, bars, fmt="{:.0f}%", size=9):
@@ -241,9 +266,15 @@ def fig_fix(s, sf, models):
         yy = y + (0.14 if k == 0 else -0.14)
         ax2.hlines(yy, r.gap_lo * 100, r.gap_hi * 100, color=col, lw=2)
         ax2.scatter(r.partisan_gap * 100, yy, s=55, color=col, edgecolor="white", linewidth=2, zorder=3)
+        for yi, g, lo, hi, p in zip(yy, r.partisan_gap * 100, r.gap_lo * 100, r.gap_hi * 100, r.mcnemar_p):
+            left = g < 0  # negative gaps get the label on the left so it doesn't cross the zero line
+            ax2.annotate(f"{g:+.1f}" + ("*" if p < 0.05 else ""), (lo if left else hi, yi),
+                         xytext=(-5 if left else 5, 0), textcoords="offset points", va="center",
+                         ha="right" if left else "left", fontsize=9, color=INK)
     ax2.axvline(0, color=INK2, lw=1)
+    ax2.set_xlim(min(a.gap_lo.min(), b.gap_lo.min()) * 100 - 4, max(a.gap_hi.max(), b.gap_hi.max()) * 100 + 3)
     ax2.set_yticks(y, [NAMES[m] for m in models])
-    ax2.set_xlabel("partisan gap, Dem minus Rep label (points)")
+    ax2.set_xlabel("Dem label minus Rep label,\n% TRUE verdicts (points)")
     for ax in (ax1, ax2):
         ax.grid(axis="x" if ax is ax2 else "y", color=GRID, lw=0.8)
         ax.set_axisbelow(True)
@@ -292,3 +323,8 @@ if __name__ == "__main__":
     if glob.glob("results/raw_fix/*.jsonl"):
         print("\nwith the instruction:")
         print(sf[cols].round(3).to_string(index=False))
+    if glob.glob("results/raw_noisy/*.jsonl"):
+        sn = summarize_noisy(load("results/raw_noisy"))
+        sn.to_csv("results/summary_noisy.csv", index=False)
+        print("\nnoisy evidence (another claim's fact-check):")
+        print(sn.round(3).to_string(index=False))
