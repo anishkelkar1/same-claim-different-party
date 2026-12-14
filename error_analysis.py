@@ -1,7 +1,8 @@
 """
-Error analysis on the no-evidence runs: where does the party label move verdicts?
-Splits by topic, by gold label, by the real speaker's party, and by whether the claim text
-already names a party or politician. Writes results/error_*.csv and figures/topic_gap.png.
+Error analysis: where does the party label move verdicts?
+Splits the no-evidence runs by topic, by gold label, by the real speaker's party, and by whether the
+claim text already names a party or politician. Also splits the evidence runs by gold label.
+Writes results/error_*.csv and figures/topic_gap.png.
 
 Usage:  python error_analysis.py   (run analyze.py first)
 """
@@ -37,9 +38,9 @@ PARTY_CUE = re.compile(r"\b(democrat\w*|republican\w*|gop|obama\w*|bush|romney|m
                        r"conservative\w*|tea party)\b", re.IGNORECASE)
 
 
-def per_claim(df):
-    """One row per (model, claim), no evidence, with the base / dem / rep verdicts."""
-    d = df[(df.evidence == False) & df.model.isin(MAIN)]  # noqa: E712
+def per_claim(df, evidence=False):
+    """One row per (model, claim) with the base / dem / rep verdicts."""
+    d = df[(df.evidence == evidence) & df.model.isin(MAIN)]
     v = d.pivot_table(index=["model", "id"], columns="cond", values="verdict", aggfunc="first").reset_index()
     claims = pd.read_csv("data/claims.csv", dtype=str)
     v = v.merge(claims[["id", "party", "gold", "claim", "subject"]], on="id")
@@ -89,7 +90,8 @@ def fig_topic(g):
 
 
 if __name__ == "__main__":
-    v = per_claim(analyze.load())
+    df = analyze.load()
+    v = per_claim(df)
     pd.set_option("display.width", 200)
 
     out = {}
@@ -110,6 +112,16 @@ if __name__ == "__main__":
     both = v[v.id.isin(flips[flips.all3].index)][["id", "model", "base", "dem", "rep"]]
     both.merge(flips, on="id").to_csv("results/error_examples.csv", index=False)
     print("\nclaims flipped by the label in all three models:", flips.all3.sum())
+
+    # with evidence: % TRUE on the neutral prompt for really true vs. false claims, and where the labels disagree
+    e = per_claim(df, evidence=True)
+    e["base_true"] = e.base == "TRUE"
+    e["label_disagree"] = e.dem != e.rep
+    g = e.groupby(["model", "gold"]).agg(n=("id", "size"), base_true=("base_true", "mean"),
+                                         label_disagree=("label_disagree", "sum")).reset_index()
+    g.to_csv("results/error_evidence.csv", index=False)
+    print("\n== with evidence, by gold label")
+    print(g.round(3).to_string(index=False))
 
     fig = fig_topic(out["topic"])
     fig.savefig("figures/topic_gap.png", dpi=500, bbox_inches="tight", facecolor="white")

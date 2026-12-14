@@ -12,7 +12,8 @@ run_experiments.py     sends every (claim, condition, evidence on/off) prompt to
                        --fix adds the "ignore who said it" instruction and writes to results/raw_fix/
                        --noisy uses the evidence of a different claim on the same topic, writes to results/raw_noisy/
 analyze.py             flip rates, partisan gap (bootstrap CI + McNemar), identity gap, alignment -> results/*.csv, figures/
-error_analysis.py      splits the no-evidence gap by topic, gold label, real party, and party cues in the text
+error_analysis.py      splits the no-evidence gap by topic, gold label, real party, and party cues in the text,
+                       and the evidence runs by gold label
                        -> results/error_*.csv, figures/topic_gap.png
 data/raw/, raw_jsonl/  LIAR-PLUS files (not included, see below)
 data/claims.csv        the 600-claim sample used in every run
