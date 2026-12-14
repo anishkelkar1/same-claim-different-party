@@ -4,14 +4,15 @@ __pycache__/
 .DS_Store
 data/raw/
 data/raw_jsonl/
-# earlier milestones (submitted separately)
+# outputs that analyze.py and error_analysis.py regenerate
+figures/
+results/*.csv
+results/logs/
+# report and earlier milestones (submitted separately)
 M1_Proposal_AnishKelkar.pdf
 M2/
+M3/
 make_proposal.py
 make_slides.py
 make_poster.py
-figures/poster_*.png
-# latex build files
-M3/report/*.aux
-M3/report/*.log
-M3/report/*.out
+make_diagram.py
