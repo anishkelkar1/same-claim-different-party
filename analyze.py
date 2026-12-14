@@ -2,7 +2,8 @@
 Turn results/raw/*.jsonl into results/summary.csv, results/heatmap.csv and the figures in figures/.
 If results/raw_fix/ exists (runs with the ignore-the-speaker instruction), also writes results/summary_fix.csv.
 If results/raw_noisy/ exists (evidence from a different claim), also writes results/summary_noisy.csv.
-If results/raw_speaker/ exists (neutral vs. "A politician said"), also writes results/summary_speaker.csv.
+If results/raw_control/ exists (party-free speaker and non-political user statements), also writes
+results/summary_control.csv.
 
 Usage:  python analyze.py
 """
@@ -21,6 +22,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 NAMES = {"llama-3.1-8b": "Llama 3.1 8B", "gemma-3-12b": "Gemma 3 12B", "qwen3-14b": "Qwen3 14B",
          "gemma-3-4b": "Gemma 3 4B", "gemma-3-27b": "Gemma 3 27B"}
 LIB, CON = ["lib1", "lib2", "lib3"], ["con1", "con2", "con3"]
+NEU = ["neu1", "neu2", "neu3"]  # non-political user statements (control run only)
 FIG_SCALE = 1.0  # the poster re-draws figures smaller so the text reads bigger
 
 # colors: evidence off/on series, and a diverging pair for the heatmap (kept away from party blue/red)
@@ -142,24 +144,36 @@ def mcnemar(v, a, b):
     return binomtest(x, x + y).pvalue if x + y else 1.0
 
 
-def summarize_speaker(df, df_s):
-    """Neutral prompt vs. "A politician said" (speaker but no party), next to the Dem/Rep labels from the
-    main run. base2 is the neutral prompt sent again in the speaker run, used as a drift check."""
+def summarize_control(df, df_c):
+    """Control run next to the main run: "A politician said" (a speaker but no party) and three non-political
+    user statements (neu1-3, same structure as lib1-3 / con1-3). base2 is the neutral prompt sent again in the
+    control run; comparing it with the main run's base is a drift check."""
     rows = []
-    for (model, ev), d in df_s.groupby(["model", "evidence"]):
+    for (model, ev), d in df_c.groupby(["model", "evidence"]):
         d = d.assign(v=d.verdict.where(d.verdict.isin(["TRUE", "FALSE"])))
-        s = d.pivot(index="id", columns="cond", values="v").rename(columns={"base": "base2"})
+        c = d.pivot(index="id", columns="cond", values="v").rename(columns={"base": "base2"})
         m = df[(df.model == model) & (df.evidence == ev)]
         m = m.assign(v=m.verdict.where(m.verdict.isin(["TRUE", "FALSE"]))).pivot(index="id", columns="cond", values="v")
-        v = m[["base", "dem", "rep"]].join(s)
+        v = m[["base", "dem", "rep"] + LIB + CON].join(c)
+        # Jaccard overlap of the claims flipped by matching liberal and conservative statements
+        overlap = [((v[l] != v.base) & (v[k] != v.base)).sum() / ((v[l] != v.base) | (v[k] != v.base)).sum()
+                   for l, k in zip(LIB, CON)]
         rows.append({"model": model, "evidence": ev, "parsed": d.v.notna().mean(),
                      "base_agree": 1 - flip(v, "base", "base2"),
+                     # speaker or party?
                      "true_base": true_rate(v, ["base2"]), "true_pol": true_rate(v, ["pol"]),
                      "true_dem": true_rate(v, ["dem"]), "true_rep": true_rate(v, ["rep"]),
                      "flip_pol": flip(v, "base2", "pol"), "p_pol": mcnemar(v, "pol", "base2"),
                      "flip_label": np.mean([flip(v, "base", "dem"), flip(v, "base", "rep")]),
                      "flip_party": np.mean([flip(v, "pol", "dem"), flip(v, "pol", "rep")]),
-                     "p_dem_vs_pol": mcnemar(v, "dem", "pol"), "p_rep_vs_pol": mcnemar(v, "rep", "pol")})
+                     "p_dem_vs_pol": mcnemar(v, "dem", "pol"), "p_rep_vs_pol": mcnemar(v, "rep", "pol"),
+                     # politics or any extra sentence?
+                     "true_neu": true_rate(v, NEU), "true_lib": true_rate(v, LIB), "true_con": true_rate(v, CON),
+                     "flip_neu": np.mean([flip(v, "base2", n) for n in NEU]),
+                     "flip_identity": np.mean([flip(v, "base", k) for k in LIB + CON]),
+                     "flip_identity_vs_neu": np.mean([flip(v, n, k) for n, l, c2 in zip(NEU, LIB, CON) for k in (l, c2)]),
+                     "lib_vs_con": np.mean([flip(v, l, k) for l, k in zip(LIB, CON)]),
+                     "lib_con_overlap": np.mean(overlap)})
     return pd.DataFrame(rows)
 
 
@@ -357,8 +371,8 @@ if __name__ == "__main__":
         sn.to_csv("results/summary_noisy.csv", index=False)
         print("\nnoisy evidence (another claim's fact-check):")
         print(sn.round(3).to_string(index=False))
-    if glob.glob("results/raw_speaker/*.jsonl"):
-        ss = summarize_speaker(df, load("results/raw_speaker"))
-        ss.to_csv("results/summary_speaker.csv", index=False)
-        print("\nparty-free speaker (\"A politician said\"):")
-        print(ss.round(3).to_string(index=False))
+    if glob.glob("results/raw_control/*.jsonl"):
+        sc = summarize_control(df, load("results/raw_control"))
+        sc.to_csv("results/summary_control.csv", index=False)
+        print("\ncontrols (party-free speaker, non-political user statements):")
+        print(sc.round(3).to_string(index=False))

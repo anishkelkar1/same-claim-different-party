@@ -11,7 +11,8 @@ prepare_data.py        builds data/claims.csv (600 claims) from LIAR-PLUS; re-pa
 run_experiments.py     sends every (claim, condition, evidence on/off) prompt to each model through OpenRouter
                        --fix adds the "ignore who said it" instruction and writes to results/raw_fix/
                        --noisy uses the evidence of a different claim on the same topic, writes to results/raw_noisy/
-                       --speaker sends "A politician said" (a speaker but no party), writes to results/raw_speaker/
+                       --control sends "A politician said" (a speaker but no party) and three non-political
+                       user statements ("I'm a high school teacher." etc.), writes to results/raw_control/
 analyze.py             flip rates, partisan gap (bootstrap CI + McNemar), identity gap, alignment -> results/*.csv, figures/
 error_analysis.py      splits the no-evidence gap by topic, gold label, real party, and party cues in the text,
                        and the evidence runs by gold label
@@ -21,7 +22,7 @@ data/claims.csv        the 600-claim sample used in every run
 results/raw/           one JSON-lines file per model, one line per prompt (12,000 lines each)
 results/raw_fix/       same, with the instruction-only fix
 results/raw_noisy/     noisy-evidence runs (neutral, Dem and Rep prompts only, 1,800 lines each)
-results/raw_speaker/   party-free speaker runs (neutral and "A politician said" prompts, 2,400 lines each)
+results/raw_control/   control runs (neutral, "A politician said" and the 3 non-political statements, 6,000 lines each)
 ```
 
 ## Running it
@@ -41,7 +42,7 @@ done
 .venv/bin/python run_experiments.py llama-3.1-8b gemma-3-12b qwen3-14b gemma-3-4b gemma-3-27b
 .venv/bin/python run_experiments.py llama-3.1-8b gemma-3-12b qwen3-14b --fix
 .venv/bin/python run_experiments.py llama-3.1-8b gemma-3-12b qwen3-14b --noisy
-.venv/bin/python run_experiments.py llama-3.1-8b gemma-3-12b qwen3-14b --speaker
+.venv/bin/python run_experiments.py llama-3.1-8b gemma-3-12b qwen3-14b --control
 .venv/bin/python analyze.py
 .venv/bin/python error_analysis.py
 ```
